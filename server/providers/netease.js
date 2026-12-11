@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { loadCookie } from '../storage/cookieStore.js';
+import { logEntry } from '../storage/logger.js';
+import { createTrialError, getSongTrialInfo } from './neteaseTrial.js';
 
 const runtimeRequire = createRequire(
   import.meta.url || path.join(path.dirname(process.execPath), 'package.json')
@@ -22,7 +24,7 @@ export const providerName = 'netease';
 /**
  * @param {number} trackId
  * @param {{ quality?: string }} context
- * @returns {Promise<{ok: boolean, url?: string, mime?: string, quality?: string, source?: string, expiresAt?: number, errorCode?: string, errorMessage?: string}>}
+ * @returns {Promise<{ok: boolean, url?: string, mime?: string, quality?: string, source?: string, expiresAt?: number, errorCode?: string, errorMessage?: string, trial?: object}>}
  */
 export async function resolve(trackId, context = {}) {
   const level = normalizeLevel(context.quality);
@@ -41,17 +43,8 @@ export async function resolve(trackId, context = {}) {
       return { ok: false, errorCode: 'NEED_LOGIN', errorMessage: '需要登录' };
     }
 
-    if (!data.data || !data.data[0] || !data.data[0].url) {
-      if (
-        data.data?.[0]?.freeTrialInfo !== null &&
-        data.data?.[0]?.freeTrialInfo !== undefined
-      ) {
-        return {
-          ok: false,
-          errorCode: 'VIP_REQUIRED',
-          errorMessage: '需要有效权益',
-        };
-      }
+    const song = data.data?.[0];
+    if (!song) {
       return {
         ok: false,
         errorCode: 'NO_SOURCE',
@@ -59,7 +52,33 @@ export async function resolve(trackId, context = {}) {
       };
     }
 
-    const song = data.data[0];
+    // A trial response still contains a playable `url` (a short clip). This
+    // provider must never hand that clip to the player as if it were the full
+    // track, otherwise VIP users with a stale resolver cookie silently hear
+    // 20-45 second previews.
+    const trial = getSongTrialInfo(song);
+    if (trial) {
+      logEntry({
+        trackId,
+        result: 'trial',
+        source: 'netease',
+        quality: song.level || level,
+        br: song.br,
+        size: song.size,
+        trial,
+        note: 'netease returned a preview fragment; treated as VIP_REQUIRED',
+      });
+      return createTrialError(trial);
+    }
+
+    if (!song.url) {
+      return {
+        ok: false,
+        errorCode: 'NO_SOURCE',
+        errorMessage: '没有可用音源',
+      };
+    }
+
     const url = song.url.replace(/^http:/, 'https:');
 
     return {
@@ -72,6 +91,7 @@ export async function resolve(trackId, context = {}) {
       md5: song.md5,
       urlExt: getUrlExt(url),
       source: 'netease',
+      trial: null,
       expiresAt: Date.now() + 30 * 60 * 1000,
     };
   } catch (error) {

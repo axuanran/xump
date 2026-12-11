@@ -145,6 +145,29 @@ export async function getResolverConfig() {
   return data;
 }
 
+/**
+ * Inspect the login cookie stored by the bundled resolver.
+ *
+ * Returns `{ ok, hasCookie, valid, nickname, userId, vipType, updatedAt,
+ * checkedAt }`. A cookie can be present but expired, which is exactly the
+ * state that made Netease answer VIP tracks with preview fragments.
+ *
+ * @returns {Promise<object>}
+ */
+export async function getResolverCookieStatus() {
+  if (isCapacitor) {
+    return {
+      ok: true,
+      embedded: true,
+      hasCookie: true,
+      valid: true,
+    };
+  }
+  const client = getResolverClient();
+  const { data } = await client.get('/api/admin/cookie');
+  return data;
+}
+
 export async function updateResolverConfig(config) {
   if (isCapacitor) {
     const normalized = saveEmbeddedResolverConfig(config);
@@ -198,7 +221,10 @@ export async function syncCookieToResolverWithRetry(cookie, options = {}) {
     attempt += 1;
     try {
       const client = getResolverClient();
-      await client.get('/api/admin/cookie');
+      // Use the lightweight health endpoint as the readiness probe. Do not hit
+      // /api/admin/cookie here: that endpoint validates the cookie against
+      // Netease and can be slow while the resolver is still starting.
+      await client.get('/api/health');
       return await syncCookieToResolver(cookie);
     } catch (error) {
       lastError = error;

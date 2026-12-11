@@ -4,7 +4,9 @@ import store from '@/store';
 import {
   clearCookieFromResolver,
   isResolverEnabled,
+  syncCookieToResolverWithRetry,
 } from '@/api/audioResolver';
+import { isCapacitor } from '@/utils/env';
 
 const cookieAttributes = new Set([
   'domain',
@@ -61,6 +63,30 @@ export function getCookieString() {
     .filter(key => key.startsWith('cookie-'))
     .map(key => `${key.replace('cookie-', '')}=${localStorage.getItem(key)}`)
     .join('; ');
+}
+
+/**
+ * Push the current login cookie to the bundled resolver.
+ *
+ * The resolver keeps its own cookie snapshot; it has no access to the renderer
+ * cookie jar. Without this, a long-lived session (or an upgrade from a build
+ * without the resolver) leaves the resolver with a stale cookie, and Netease
+ * answers VIP tracks with 20-45 second preview fragments.
+ *
+ * @param {{ timeoutMs?: number, intervalMs?: number }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function syncCurrentCookieToResolver(options = {}) {
+  if (!isAccountLoggedIn()) return false;
+  if (!isResolverEnabled()) return false;
+  if (isCapacitor) return true;
+  const cookie = getCookieString();
+  if (!cookie) return false;
+  return syncCookieToResolverWithRetry(cookie, {
+    timeoutMs: 8000,
+    intervalMs: 1000,
+    ...options,
+  });
 }
 
 export function removeCookie(key) {

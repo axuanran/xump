@@ -17,6 +17,7 @@ vi.mock('axios', () => ({
 import {
   getCurrentPageResolverURL,
   getResolverConfig,
+  getResolverCookieStatus,
   resolveAudioByBackend,
   syncCookieToResolver,
   syncCookieToResolverWithRetry,
@@ -74,6 +75,25 @@ describe('bundled audio resolver API', () => {
 
     await expect(getResolverConfig()).resolves.toEqual({ ok: true, config });
     expect(resolverClient.get).toHaveBeenCalledWith('/api/admin/config');
+  });
+
+  it('reads resolver cookie validity from the admin endpoint', async () => {
+    resolverClient.get.mockResolvedValueOnce({
+      data: {
+        ok: true,
+        hasCookie: true,
+        valid: true,
+        nickname: 'tester',
+        vipType: 11,
+      },
+    });
+
+    await expect(getResolverCookieStatus()).resolves.toMatchObject({
+      hasCookie: true,
+      valid: true,
+      vipType: 11,
+    });
+    expect(resolverClient.get).toHaveBeenCalledWith('/api/admin/cookie');
   });
 
   it('prefixes resolver stream URLs with the bundled resolver route', async () => {

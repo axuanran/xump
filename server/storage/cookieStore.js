@@ -49,3 +49,18 @@ export function clearCookie() {
 export function hasCookie() {
   return !!loadCookie();
 }
+
+/**
+ * Timestamp recorded when the cookie was last written by the client.
+ * @returns {number|null}
+ */
+export function getCookieUpdatedAt() {
+  try {
+    const raw = fs.readFileSync(COOKIE_PATH, 'utf-8');
+    const data = JSON.parse(raw);
+    const updatedAt = Number(data.updatedAt);
+    return Number.isFinite(updatedAt) ? updatedAt : null;
+  } catch {
+    return null;
+  }
+}

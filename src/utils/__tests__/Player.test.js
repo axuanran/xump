@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getMP3: vi.fn(),
   getOuterAudioUrl: vi.fn(trackId => `outer:${trackId}`),
   getTrackSource: vi.fn(),
+  removeCachedTrack: vi.fn(() => Promise.resolve()),
   isCapacitor: false,
   isElectron: false,
   isAccountLoggedIn: vi.fn(() => false),
@@ -79,6 +80,7 @@ vi.mock('@/utils/AudioEngine', () => ({
     const instance = {
       cancelFade: vi.fn(),
       currentTime: vi.fn(() => 0),
+      duration: vi.fn(() => 0),
       fade: vi.fn(() => Promise.resolve()),
       load: vi.fn(),
       pause: vi.fn(),
@@ -128,6 +130,7 @@ vi.mock('@/utils/auth', () => ({
 vi.mock('@/utils/db', () => ({
   cacheTrackSource: mocks.cacheTrackSource,
   getTrackSource: mocks.getTrackSource,
+  removeCachedTrack: mocks.removeCachedTrack,
 }));
 
 vi.mock('@/utils/platform', () => ({
@@ -523,6 +526,32 @@ describe('Player audio source flow', () => {
     );
     expect(mocks.getTrackSource).toHaveBeenCalledWith('1');
     expect(mocks.getMP3).not.toHaveBeenCalled();
+  });
+
+  it('warns and drops the cache when a preview fragment is detected', async () => {
+    const player = await createPlayer();
+    player._currentTrack = {
+      id: 1,
+      name: '愿与愁',
+      dt: 231586,
+      ar: [],
+      al: {},
+    };
+    mocks.audioInstances[0].duration.mockReturnValue(45);
+
+    player._checkAudioDuration();
+
+    expect(mocks.store.dispatch).toHaveBeenCalledWith(
+      'showToast',
+      '当前音源为试听片段，请重新登录或同步解析器 Cookie'
+    );
+    expect(mocks.removeCachedTrack).toHaveBeenCalledWith('1');
+    expect(player._trialTrackIds.has('1')).toBe(true);
+
+    // Repeated metadata events for the same track must not spam the toast.
+    mocks.store.dispatch.mockClear();
+    player._checkAudioDuration();
+    expect(mocks.store.dispatch).not.toHaveBeenCalled();
   });
 
   it('falls back to legacy outer source when resolver fails while logged out', async () => {

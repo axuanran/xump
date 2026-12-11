@@ -1,6 +1,28 @@
-import { isAccountLoggedIn } from './auth';
+import {
+  isAccountLoggedIn,
+  setCookies,
+  syncCookiesFromDocument,
+  syncCurrentCookieToResolver,
+} from './auth';
 import { refreshCookie } from '@/api/auth';
 import store from '@/store';
+
+let lastResolverCookieSyncAt = 0;
+const RESOLVER_COOKIE_SYNC_INTERVAL = 5 * 60 * 1000;
+
+function syncResolverCookieIfNeeded({ force = false } = {}) {
+  const now = Date.now();
+  if (
+    !force &&
+    now - lastResolverCookieSyncAt < RESOLVER_COOKIE_SYNC_INTERVAL
+  ) {
+    return;
+  }
+  lastResolverCookieSyncAt = now;
+  syncCurrentCookieToResolver({ timeoutMs: 5000 }).catch(error => {
+    console.warn('[resolver] failed to sync login cookie', error);
+  });
+}
 
 const themeColorPresets = {
   default: {
@@ -178,16 +200,30 @@ export function dailyTask() {
   const now = Date.now();
   const last = store.state.data.lastRefreshCookieTime;
   const REFRESH_INTERVAL = 30 * 60 * 1000; // 30 minutes
-  if (
-    isAccountLoggedIn() &&
-    (last === undefined || now - last > REFRESH_INTERVAL)
-  ) {
-    refreshCookie().then(() => {
-      store.commit('updateData', {
-        key: 'lastRefreshCookieTime',
-        value: now,
+  const loggedIn = isAccountLoggedIn();
+  if (loggedIn && (last === undefined || now - last > REFRESH_INTERVAL)) {
+    refreshCookie()
+      .then(result => {
+        store.commit('updateData', {
+          key: 'lastRefreshCookieTime',
+          value: now,
+        });
+        if (result?.cookie && typeof result.cookie === 'string') {
+          setCookies(result.cookie);
+        }
+        // The renderer refreshed its own session; mirror the new cookies to
+        // the bundled resolver so it does not keep using an expired snapshot.
+        syncCookiesFromDocument();
+        syncResolverCookieIfNeeded({ force: true });
+      })
+      .catch(error => {
+        console.warn('[auth] failed to refresh login cookie', error);
+        // Even if refresh failed, push whatever the renderer still has so the
+        // resolver never keeps an older snapshot than the UI.
+        syncResolverCookieIfNeeded({ force: true });
       });
-    });
+  } else if (loggedIn) {
+    syncResolverCookieIfNeeded();
   }
 }
 

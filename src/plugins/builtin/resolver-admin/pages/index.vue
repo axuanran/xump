@@ -20,6 +20,7 @@
         @update:use-audio-resolver="useAudioResolver = $event"
         @clear-cache="clearResolverUiCache"
       />
+      <resolver-cookie-status v-if="!isCapacitor" ref="cookieStatus" />
       <resolver-configuration
         v-if="!isCapacitor"
         @saved="refreshProviderStatus"
@@ -44,6 +45,7 @@
 <script>
 import { mapActions, mapState } from 'vuex';
 import { clearResolverCache } from '@/api/audioResolver';
+import { syncCurrentCookieToResolver } from '@/utils/auth';
 import { isCapacitor } from '@/utils/env';
 import {
   getAudioProviderStatus,
@@ -53,6 +55,7 @@ import MobileResolverConfiguration from './components/MobileResolverConfiguratio
 import ProviderStatus from './components/ProviderStatus.vue';
 import ResolverConfiguration from './components/ResolverConfiguration.vue';
 import ResolverControls from './components/ResolverControls.vue';
+import ResolverCookieStatus from './components/ResolverCookieStatus.vue';
 import ResolveTester from './components/ResolveTester.vue';
 
 const resolverEnabledSetting = {
@@ -65,7 +68,20 @@ const resolverEnabledSetting = {
       key: 'useAudioResolver',
       value,
     });
-    if (value && !wasEnabled) this.refreshProviderStatus();
+    if (value && !wasEnabled) {
+      this.refreshProviderStatus();
+      // Turning the resolver on for an already-logged-in session must push the
+      // current cookie immediately; otherwise every VIP track resolves to a
+      // preview fragment until the next login.
+      syncCurrentCookieToResolver({ timeoutMs: 15000 })
+        .then(() => this.$refs.cookieStatus?.refresh?.())
+        .catch(error => {
+          console.warn(
+            '[resolver] failed to sync cookie after enabling resolver',
+            error
+          );
+        });
+    }
   },
 };
 
@@ -76,6 +92,7 @@ export default {
     ProviderStatus,
     ResolverConfiguration,
     ResolverControls,
+    ResolverCookieStatus,
     ResolveTester,
   },
   data() {

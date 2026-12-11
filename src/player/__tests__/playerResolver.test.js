@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   isAccountLoggedIn: vi.fn(),
   cacheTrackSource: vi.fn(),
   getTrackSource: vi.fn(),
+  removeCachedTrack: vi.fn(),
   getOuterAudioUrl: vi.fn(),
   resolveTrackSource: vi.fn(),
 }));
@@ -22,6 +23,7 @@ vi.mock('@/utils/auth', () => ({
 vi.mock('@/utils/db', () => ({
   cacheTrackSource: mocks.cacheTrackSource,
   getTrackSource: mocks.getTrackSource,
+  removeCachedTrack: mocks.removeCachedTrack,
 }));
 
 vi.mock('@/utils/resolveAudioSource', () => ({
@@ -187,5 +189,37 @@ describe('PlayerResolver', () => {
     expect(isCanceledRequest({ code: 'ERR_CANCELED' })).toBe(true);
     expect(isCanceledRequest({ name: 'CanceledError' })).toBe(true);
     expect(isCanceledRequest(new Error('boom'))).toBe(false);
+  });
+
+  it('drops a cached preview fragment and resolves a fresh source', async () => {
+    const track = { id: 12, name: 'preview', dt: 231000, ar: [], al: {} };
+    // 720 KB for a 3:51 track is far below a complete 128 kbps payload, which
+    // is the signature of the 45 second trial fragments.
+    mocks.getTrackSource.mockResolvedValue({ source: new ArrayBuffer(720000) });
+    mocks.resolveTrackSource.mockResolvedValue('fresh-url');
+    const resolver = new PlayerResolver();
+
+    await expect(resolver.resolveSource(track)).resolves.toBe('fresh-url');
+
+    expect(mocks.removeCachedTrack).toHaveBeenCalledWith(12);
+    expect(mocks.resolveTrackSource).toHaveBeenCalledWith(
+      track,
+      expect.any(Object)
+    );
+  });
+
+  it('keeps a cached source whose size matches the track duration', async () => {
+    const track = { id: 13, name: 'complete', dt: 60000, ar: [], al: {} };
+    const createBlobUrl = vi.fn(() => 'blob:cached');
+    mocks.getTrackSource.mockResolvedValue({
+      source: new ArrayBuffer((60000 / 1000) * 16 * 1024),
+    });
+    const resolver = new PlayerResolver({ createBlobUrl });
+
+    await expect(resolver.resolveSource(track)).resolves.toBe('blob:cached');
+
+    expect(createBlobUrl).toHaveBeenCalledWith(expect.any(ArrayBuffer));
+    expect(mocks.removeCachedTrack).not.toHaveBeenCalled();
+    expect(mocks.resolveTrackSource).not.toHaveBeenCalled();
   });
 });

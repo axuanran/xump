@@ -236,4 +236,32 @@ describe('request service', () => {
     expect(mocks.doLogout).not.toHaveBeenCalled();
     expect(mocks.service).toHaveBeenCalledTimes(1);
   });
+
+  it('does not wait for the resolver sync before retrying', async () => {
+    let releaseSync;
+    mocks.getCookieString.mockReturnValue('MUSIC_U=fresh');
+    mocks.isResolverEnabled.mockReturnValue(true);
+    mocks.syncCookieToResolverWithRetry.mockReturnValue(
+      new Promise(resolve => {
+        releaseSync = resolve;
+      })
+    );
+    const { responseSuccess } = await loadRequestInterceptors();
+
+    const pending = responseSuccess({
+      data: { code: 301, msg: '需要登录' },
+      config: { url: '/playlist/detail' },
+    });
+    await Promise.race([
+      pending,
+      new Promise(resolve => setTimeout(resolve, 200)),
+    ]);
+
+    // The retried request must have been dispatched even though the resolver
+    // sync promise is still pending; otherwise login/refresh is stalled.
+    expect(mocks.service).toHaveBeenCalledTimes(1);
+
+    releaseSync(true);
+    await pending;
+  });
 });

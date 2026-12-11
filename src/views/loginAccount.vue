@@ -199,6 +199,7 @@ export default {
       qrCodeSvg: '',
       qrCodeCheckInterval: null,
       qrCodeCheckInFlight: false,
+      qrCodePollIntervalMs: 1000,
       qrCodeInformation: '打开网易云音乐APP扫码登录',
     };
   },
@@ -289,6 +290,7 @@ export default {
       if (data.code === 200) {
         setCookies(data.cookie);
         this.updateData({ key: 'loginMode', value: 'account' });
+        this.processing = false;
         // Sync cookie to resolver backend for persistence
         const cookie = getCookieString();
         if (cookie && isResolverEnabled()) {
@@ -299,11 +301,20 @@ export default {
             console.warn('Failed to sync cookie after password login', error);
           });
         }
-        this.$store.dispatch('fetchUserProfile').then(() => {
-          this.$store.dispatch('fetchLikedPlaylist').then(() => {
-            this.$router.push({ path: '/library' });
+        // Do not block the route change on the library prefetch. A large
+        // "liked playlists" response (the action asks for up to 2000) used to
+        // leave the login page on "登录成功，请稍等..." for a long time, and
+        // the library view loads its own data on mount anyway.
+        this.$store
+          .dispatch('fetchUserProfile')
+          .catch(error => {
+            console.warn('Failed to fetch user profile after login', error);
+          })
+          .finally(() => {
+            if (this.$route?.path !== '/library') {
+              this.$router.push({ path: '/library' }).catch(() => {});
+            }
           });
-        });
       } else {
         this.processing = false;
         nativeAlert(data.msg ?? data.message ?? '账号或密码错误，请检查');
@@ -447,36 +458,52 @@ export default {
           console.warn('Failed to load QR code key', error);
         });
     },
-    checkQrCodeLogin() {
+    checkQrCodeLogin(intervalMs = 1000) {
       // 清除二维码检测
       clearInterval(this.qrCodeCheckInterval);
-      this.qrCodeCheckInterval = setInterval(async () => {
-        if (this.qrCodeKey === '' || this.qrCodeCheckInFlight) return;
-        this.qrCodeCheckInFlight = true;
-        try {
-          const result = await loginQrCodeCheck(this.qrCodeKey);
-          if (!result) return;
-          if (result.code === 800) {
-            this.qrCodeInformation = '二维码已失效，正在重新生成';
-            await this.getQrCodeKey();
-          } else if (result.code === 802) {
-            this.qrCodeInformation = '扫描成功，请在手机上确认登录';
-          } else if (result.code === 801) {
-            this.qrCodeInformation = '打开网易云音乐APP扫码登录';
-          } else if (result.code === 803) {
-            clearInterval(this.qrCodeCheckInterval);
-            this.qrCodeInformation = '登录成功，请稍等...';
-            result.code = 200;
-            result.cookie = result.cookie.replaceAll(' HTTPOnly', '');
-            this.handleLoginResponse(result);
+      this.qrCodePollIntervalMs = intervalMs;
+      this.qrCodeCheckInterval = setInterval(
+        () => this.pollQrCodeOnce(),
+        intervalMs
+      );
+    },
+    async pollQrCodeOnce() {
+      if (this.qrCodeKey === '' || this.qrCodeCheckInFlight) return;
+      this.qrCodeCheckInFlight = true;
+      try {
+        const result = await loginQrCodeCheck(this.qrCodeKey);
+        if (!result) return;
+        if (result.code === 800) {
+          this.qrCodeInformation = '二维码已失效，正在重新生成';
+          await this.getQrCodeKey();
+        } else if (result.code === 802) {
+          this.qrCodeInformation = '扫描成功，请在手机上确认登录';
+          // The phone has already confirmed; poll faster so the login is not
+          // delayed by a full second after the server flips to 803.
+          if (this.qrCodePollIntervalMs !== 500) this.checkQrCodeLogin(500);
+        } else if (result.code === 801) {
+          this.qrCodeInformation = '打开网易云音乐APP扫码登录';
+        } else if (result.code === 803) {
+          clearInterval(this.qrCodeCheckInterval);
+          this.qrCodeInformation = '登录成功，请稍等...';
+          const cookie =
+            typeof result.cookie === 'string'
+              ? result.cookie.replaceAll(' HTTPOnly', '')
+              : '';
+          if (!cookie) {
+            this.qrCodeInformation = '登录成功但未获取到 Cookie，请重新扫码';
+            return;
           }
-        } catch (error) {
-          this.qrCodeInformation = '登录服务暂时不可用，正在重试';
-          console.warn('Failed to check QR code login', error);
-        } finally {
-          this.qrCodeCheckInFlight = false;
+          result.code = 200;
+          result.cookie = cookie;
+          this.handleLoginResponse(result);
         }
-      }, 1000);
+      } catch (error) {
+        this.qrCodeInformation = '登录服务暂时不可用，正在重试';
+        console.warn('Failed to check QR code login', error);
+      } finally {
+        this.qrCodeCheckInFlight = false;
+      }
     },
     changeMode(mode) {
       this.mode = mode;

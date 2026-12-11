@@ -15,6 +15,7 @@ import { createActor } from 'xstate';
 import { createPlayerMachine } from '@/player/playerMachine';
 import PlayerResolver, { isCanceledRequest } from '@/player/playerResolver';
 import { normalizePlaybackRate } from '@/utils/playbackRate';
+import { removeCachedTrack } from '@/utils/db';
 import {
   normalizePersonalFMOptions,
   normalizePersonalFMTracks,
@@ -158,8 +159,11 @@ export default class {
     this._playbackIntentPending = false;
     this._playNextList = []; // 当这个list不为空时，会优先播放这个list的歌
     this._queue = new PlayerQueue();
+    this._trialTrackIds = new Set(); // 检测到试听片段的曲目，禁止写缓存
     this._resolver = new PlayerResolver({
       createBlobUrl: data => this._getAudioSourceBlobURL(data),
+      shouldCacheTrack: track =>
+        !this._trialTrackIds.has(String(track?.id ?? '')),
     });
     this._trackActor = createActor(
       createPlayerMachine({
@@ -198,7 +202,9 @@ export default class {
         player._syncProgress();
       },
       onLoadedMetadata: () => {
-        this._getReactiveSelf()._syncProgress(true);
+        const player = this._getReactiveSelf();
+        player._syncProgress(true);
+        player._checkAudioDuration();
       },
       onCanPlay: token => {
         const player = this._getReactiveSelf();
@@ -248,6 +254,9 @@ export default class {
       enumerable: false,
     });
     Object.defineProperty(this, '_resolver', {
+      enumerable: false,
+    });
+    Object.defineProperty(this, '_trialTrackIds', {
       enumerable: false,
     });
     Object.defineProperty(this, '_trackActor', {
@@ -785,6 +794,37 @@ export default class {
     }
     this._schedulePersist();
   }
+  /**
+   * A Netease preview fragment (or a truncated cache entry) reports a much
+   * shorter duration than the track metadata. Detect it as soon as metadata is
+   * available, warn the user, and drop whatever was cached for this track so
+   * the next play can resolve a complete source.
+   */
+  _checkAudioDuration() {
+    const track = this._currentTrack;
+    if (!track || track.local || track.streaming) return;
+    const duration = this._audio?.duration?.() ?? 0;
+    const expected = this.currentTrackDuration;
+    if (!Number.isFinite(duration) || duration <= 0 || expected <= 0) return;
+
+    const trackId = String(track.id ?? '');
+    if (duration >= expected * 0.8) {
+      this._trialTrackIds.delete(trackId);
+      return;
+    }
+    if (this._trialTrackIds.has(trackId)) return;
+    this._trialTrackIds.add(trackId);
+    store.dispatch(
+      'showToast',
+      '当前音源为试听片段，请重新登录或同步解析器 Cookie'
+    );
+    Promise.resolve(removeCachedTrack?.(trackId)).catch(error => {
+      console.warn(
+        `[track-cache] failed to drop trial cache for ${trackId}`,
+        error
+      );
+    });
+  }
   _recordClientPlayback() {
     if (this._historyRecordedForTrack || !this._currentTrack?.id) return;
     const runtimeStore = getRuntimeStore();
@@ -1312,6 +1352,9 @@ export default class {
   }
   _nextTrackCallback() {
     const player = this._getReactiveSelf();
+    // Some streams only expose their real duration when playback ends; run the
+    // preview check once more before deciding what to play next.
+    player._checkAudioDuration();
     player._scrobble(player._currentTrack, 0, true);
     if (!player.isPersonalFM && player.repeatMode === 'one') {
       player._replaceCurrentTrack(player.currentTrackID);

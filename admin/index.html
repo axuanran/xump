@@ -433,10 +433,19 @@
       <div class="card">
         <h3>Cookie State</h3>
         <div style="margin:8px 0 12px">
-          <span :class="'badge ' + (cookie.hasCookie ? 'badge-ok' : 'badge-warn')">
-            {{ cookie.hasCookie ? 'cookie saved' : 'no cookie' }}
+          <span :class="'badge ' + (cookie.hasCookie ? (cookie.valid ? 'badge-ok' : 'badge-fail') : 'badge-warn')">
+            {{ cookie.hasCookie ? (cookie.valid ? 'cookie valid' : 'cookie invalid') : 'no cookie' }}
+          </span>
+          <span class="badge badge-info" style="margin-left:8px" v-if="cookie.valid && cookie.nickname">
+            {{ cookie.nickname }} · {{ cookie.vipType > 0 ? 'VIP' : 'non-VIP' }}
           </span>
           <span class="badge badge-info" style="margin-left:8px" v-if="cookie.updatedAt">updated {{ cookie.updatedAt }}</span>
+          <span class="badge badge-info" style="margin-left:8px" v-if="cookie.checkedAt">checked {{ cookie.checkedAt }}</span>
+        </div>
+        <div class="subtle" style="margin-bottom:12px">
+          A saved cookie can still be expired; an invalid cookie makes Netease return
+          20-45 second preview fragments for VIP tracks. Sync the login cookie again from
+          the app's resolver settings page.
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap">
           <button @click="loadCookie">Refresh Cookie</button>
@@ -471,7 +480,15 @@
             providers: [],
             recentErrors: [],
           });
-          const cookie = reactive({ hasCookie: false, updatedAt: '' });
+          const cookie = reactive({
+            hasCookie: false,
+            valid: false,
+            nickname: '',
+            vipType: 0,
+            updatedAt: '',
+            checkedAt: '',
+            error: '',
+          });
           const api = inject('api');
           const toast = inject('toast');
           let cookieTimer = null;
@@ -480,8 +497,15 @@
               const r = await fetch(api + '/cookie');
               const d = await r.json();
               cookie.hasCookie = !!d.hasCookie;
+              cookie.valid = !!d.valid;
+              cookie.nickname = d.nickname || '';
+              cookie.vipType = Number(d.vipType) || 0;
+              cookie.error = d.error || '';
               cookie.updatedAt = d.updatedAt
                 ? new Date(d.updatedAt).toLocaleString()
+                : '';
+              cookie.checkedAt = d.checkedAt
+                ? new Date(d.checkedAt).toLocaleString()
                 : '';
             } catch {
               if (!silent) toast('Failed to load cookie state', 'err');
@@ -491,7 +515,11 @@
             try {
               await fetch(api + '/cookie', { method: 'DELETE' });
               cookie.hasCookie = false;
+              cookie.valid = false;
+              cookie.nickname = '';
+              cookie.vipType = 0;
               cookie.updatedAt = '';
+              cookie.checkedAt = '';
               toast('Cookie cleared');
             } catch {
               toast('Failed to clear cookie', 'err');

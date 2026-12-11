@@ -1,7 +1,15 @@
 import { getMP3, getTrackDetail } from '@/api/track';
 import { isAccountLoggedIn } from '@/utils/auth';
-import { cacheTrackSource, getTrackSource } from '@/utils/db';
+import {
+  cacheTrackSource,
+  getTrackSource,
+  removeCachedTrack,
+} from '@/utils/db';
 import { isCapacitor } from '@/utils/env';
+import {
+  isAudioDurationTooShort,
+  isLikelyIncompleteAudio,
+} from '@/utils/audioCacheValidation';
 import {
   getOuterAudioUrl,
   resolveTrackSource,
@@ -40,9 +48,68 @@ export function isCanceledRequest(error) {
   return error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED';
 }
 
+function revokeBlobUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('blob:')) return;
+  try {
+    URL.revokeObjectURL?.(url);
+  } catch {
+    // Revoking a stale object URL is best-effort.
+  }
+}
+
+/**
+ * Read only the duration of a local (blob) audio source.
+ * Returns null when the environment cannot decode audio or the probe times out.
+ *
+ * @param {string} source
+ * @param {number} [timeoutMs=1500]
+ * @returns {Promise<number|null>}
+ */
+export function probeAudioDuration(source, timeoutMs = 1500) {
+  return new Promise(resolve => {
+    if (!source || typeof Audio !== 'function') {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const audio = new Audio();
+    let timer = null;
+    const finish = duration => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('error', handleError);
+      try {
+        audio.removeAttribute('src');
+        audio.load?.();
+      } catch {
+        // Detach is best-effort; some embedders throw on empty sources.
+      }
+      resolve(duration);
+    };
+    const handleLoadedMetadata = () => {
+      finish(Number.isFinite(audio.duration) ? audio.duration : null);
+    };
+    const handleError = () => finish(null);
+    audio.preload = 'metadata';
+    audio.addEventListener('loadedmetadata', handleLoadedMetadata, {
+      once: true,
+    });
+    audio.addEventListener('error', handleError, { once: true });
+    timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      audio.src = source;
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 export default class PlayerResolver {
-  constructor({ createBlobUrl } = {}) {
+  constructor({ createBlobUrl, shouldCacheTrack } = {}) {
     this.createBlobUrl = createBlobUrl;
+    this.shouldCacheTrack = shouldCacheTrack;
   }
 
   loadTrack(trackId, options = {}) {
@@ -94,7 +161,7 @@ export default class PlayerResolver {
         .getTrack(track.id)
         .then(currentTrack => currentTrack?.sourceUrl || null);
     }
-    return this.resolveCachedSource(String(track.id)).then(cachedSource => {
+    return this.resolveCachedSource(track).then(cachedSource => {
       if (cachedSource) return cachedSource;
       return resolveTrackSource(track, options)
         .then(source => {
@@ -112,15 +179,53 @@ export default class PlayerResolver {
     return this.resolveNeteaseSource(track, options);
   }
 
-  resolveCachedSource(id) {
+  /**
+   * Return a blob URL for a cached track only when the cached payload looks
+   * complete. Preview fragments and interrupted downloads are deleted so the
+   * next resolve can fetch a fresh source.
+   *
+   * @param {object} track
+   * @returns {Promise<string|null>}
+   */
+  async resolveCachedSource(track) {
     // IndexedDB cache entries become WebView-only blob: URLs. Media3 runs in
     // another Android component and cannot open those URLs, so Android resolves
     // a fresh HTTPS source instead.
-    if (isCapacitor) return Promise.resolve(null);
-    return getTrackSource(id).then(track => {
-      if (!track || !this.createBlobUrl) return null;
-      return this.createBlobUrl(track.source);
-    });
+    if (isCapacitor) return null;
+    const cached = await getTrackSource(String(track?.id));
+    if (!cached) return null;
+
+    if (isLikelyIncompleteAudio(cached.source?.byteLength, track)) {
+      await this.dropIncompleteCache(track, 'cached payload is too small');
+      return null;
+    }
+
+    if (!this.createBlobUrl) return null;
+    const blobUrl = this.createBlobUrl(cached.source);
+    const duration = await probeAudioDuration(blobUrl);
+    if (isAudioDurationTooShort(duration, track)) {
+      revokeBlobUrl(blobUrl);
+      await this.dropIncompleteCache(
+        track,
+        `cached audio only lasts ${duration}s`
+      );
+      return null;
+    }
+    return blobUrl;
+  }
+
+  async dropIncompleteCache(track, reason) {
+    console.warn(
+      `[track-cache] dropping incomplete cache for track ${track?.id}: ${reason}`
+    );
+    try {
+      await removeCachedTrack?.(track?.id);
+    } catch (error) {
+      console.warn(
+        `[track-cache] failed to drop incomplete cache for ${track?.id}`,
+        error
+      );
+    }
   }
 
   resolveNeteaseSource(track, options = {}) {
@@ -146,6 +251,7 @@ export default class PlayerResolver {
   }
 
   cacheResolvedSource(track, source, bitRate, from) {
+    if (this.shouldCacheTrack?.(track) === false) return;
     if (
       isCapacitor ||
       !getRuntimeStore()?.state?.settings?.automaticallyCacheSongs ||

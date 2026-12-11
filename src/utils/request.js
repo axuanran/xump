@@ -90,17 +90,18 @@ function runTokenRefresh() {
       if (isResolverEnabled()) {
         const cookie = getCookieString();
         if (cookie) {
-          try {
-            await syncCookieToResolverWithRetry(cookie, {
-              timeoutMs: 8000,
-              intervalMs: 1000,
-            });
-          } catch (error) {
+          // Fire-and-forget: the resolver can be starting (or absent in a
+          // static web build), and waiting for its retry loop used to add up
+          // to 8 seconds to every request that triggered a token refresh.
+          syncCookieToResolverWithRetry(cookie, {
+            timeoutMs: 8000,
+            intervalMs: 1000,
+          }).catch(error => {
             console.warn(
               '[refresh] Failed to sync refreshed cookie to resolver',
               error
             );
-          }
+          });
         }
       }
       console.log('[refresh] Token refreshed successfully');

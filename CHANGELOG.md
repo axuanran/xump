@@ -48,6 +48,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Removed the long pause after QR/password login confirmation: resolver cookie sync no longer blocks token refresh, the route change no longer waits for the full liked-playlist prefetch, and QR polling switches to a faster interval once the phone confirms.
+- Rejected Netease preview fragments instead of playing them as full tracks, and surfaced trial-only responses in the resolver logs.
+- Kept the bundled resolver's login cookie in sync at startup, after token refreshes, and when the resolver is enabled; the resolver admin panel now reports cookie validity and can re-sync it on demand.
+- Validated cached audio by size and duration before playback and caching, dropping stale preview fragments instead of replaying them.
 - Kept the Windows installer PATH entry across silent auto-updates by persisting the add-to-PATH choice in the registry and reading it before the old uninstaller runs.
 - Restored the main window after dismissing or failing the update-available dialog.
 - Coalesced repeated cached-track refreshes.

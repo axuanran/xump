@@ -1,10 +1,83 @@
 import { Router } from 'express';
+import { createRequire } from 'node:module';
 import { getConfig, getConfigPath, saveConfig } from '../config.js';
 import { resolveTrack } from '../resolver/resolveTrack.js';
 import { clearCache, cacheSize } from '../resolver/cache.js';
 import { getLogs, clearLogs } from '../storage/logger.js';
 import { providerManager } from '../resolver/providerManager.js';
-import { saveCookie, clearCookie, hasCookie } from '../storage/cookieStore.js';
+import {
+  clearCookie,
+  getCookieUpdatedAt,
+  loadCookie,
+  saveCookie,
+} from '../storage/cookieStore.js';
+
+const runtimeRequire = createRequire(import.meta.url);
+let neteaseApi = null;
+
+function getNeteaseApi() {
+  if (!neteaseApi) {
+    neteaseApi = runtimeRequire('@neteasecloudmusicapienhanced/api/main.js');
+  }
+  return neteaseApi;
+}
+
+const COOKIE_STATUS_TTL_MS = 60 * 1000;
+let cookieStatusCache = null;
+let cookieStatusCheckedAt = 0;
+
+function invalidateCookieStatusCache() {
+  cookieStatusCache = null;
+  cookieStatusCheckedAt = 0;
+}
+
+/**
+ * Ask Netease who the stored cookie belongs to.
+ *
+ * A cookie can exist while the account session is already invalid. Surfacing
+ * that distinction in the admin endpoint is what lets users notice the
+ * "VIP but preview fragments" state before re-syncing.
+ */
+async function inspectCookieStatus() {
+  const cookie = loadCookie();
+  const updatedAt = getCookieUpdatedAt();
+  if (!cookie) {
+    return {
+      ok: true,
+      hasCookie: false,
+      valid: false,
+      updatedAt,
+      checkedAt: Date.now(),
+    };
+  }
+
+  try {
+    const response = await getNeteaseApi().user_account({ cookie });
+    const body = response.body || response;
+    const profile = body.profile || {};
+    const account = body.account || {};
+    const valid = Boolean(profile.userId || profile.nickname);
+    return {
+      ok: true,
+      hasCookie: true,
+      valid,
+      nickname: profile.nickname || '',
+      userId: profile.userId || 0,
+      vipType: Number(account.vipType) || 0,
+      updatedAt,
+      checkedAt: Date.now(),
+    };
+  } catch (error) {
+    return {
+      ok: true,
+      hasCookie: true,
+      valid: false,
+      error: error.message || String(error),
+      updatedAt,
+      checkedAt: Date.now(),
+    };
+  }
+}
 
 const router = Router();
 let restartHandler = null;
@@ -61,9 +134,19 @@ router.post('/restart', (req, res) => {
   }
 });
 
-// GET /api/admin/cookie - Check if cookie is stored
-router.get('/cookie', (_req, res) => {
-  res.json({ ok: true, hasCookie: hasCookie() });
+// GET /api/admin/cookie - Check whether a cookie is stored and still valid
+router.get('/cookie', async (_req, res) => {
+  const now = Date.now();
+  if (
+    cookieStatusCache &&
+    now - cookieStatusCheckedAt < COOKIE_STATUS_TTL_MS
+  ) {
+    return res.json(cookieStatusCache);
+  }
+  const status = await inspectCookieStatus();
+  cookieStatusCache = status;
+  cookieStatusCheckedAt = now;
+  res.json(status);
 });
 
 // POST /api/admin/cookie - Store cookie from frontend
@@ -74,6 +157,7 @@ router.post('/cookie', (req, res) => {
       return res.status(400).json({ ok: false, message: 'Invalid cookie' });
     }
     saveCookie(cookie);
+    invalidateCookieStatusCache();
     res.json({ ok: true, message: 'Cookie saved' });
   } catch (error) {
     res.status(500).json({ ok: false, message: error.message });
@@ -83,6 +167,7 @@ router.post('/cookie', (req, res) => {
 // DELETE /api/admin/cookie - Clear stored cookie
 router.delete('/cookie', (_req, res) => {
   clearCookie();
+  invalidateCookieStatusCache();
   res.json({ ok: true, message: 'Cookie cleared' });
 });
 

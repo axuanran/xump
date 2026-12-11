@@ -1,8 +1,14 @@
-import { getCached, setCache } from './cache.js';
+import { deleteCache, getCached, setCache } from './cache.js';
+import {
+  isIncompleteCachedAudio,
+  isTrialCacheEntry,
+  isUnsafeFallbackOuterUrl,
+} from './cacheEntry.js';
 import { createStreamToken } from './streamProxy.js';
 import { getConfig } from '../config.js';
 import { logEntry } from '../storage/logger.js';
 import { providerManager } from './providerManager.js';
+import { createTrialError } from '../providers/neteaseTrial.js';
 
 /**
  * Resolve a track to a playable source.
@@ -36,6 +42,20 @@ export async function resolveTrack(trackId, context = {}) {
       if (skipProviders.has(providerName) || context.bypassCache) continue;
       const cached = getCached(trackId, currentQuality, providerName);
       if (cached) {
+        if (
+          isTrialCacheEntry(cached) ||
+          isIncompleteCachedAudio(cached, context.track)
+        ) {
+          // Entries written by older versions could be preview fragments.
+          // Drop them and resolve again instead of replaying a 20-45s clip.
+          deleteCache(trackId, currentQuality, providerName);
+          tried.push({
+            provider: providerName,
+            errorCode: 'TRIAL_CACHE_SKIPPED',
+            quality: currentQuality,
+          });
+          continue;
+        }
         if (isUnsafeFallbackOuterUrl(cached)) {
           tried.push({
             provider: providerName,
@@ -94,6 +114,19 @@ export async function resolveTrack(trackId, context = {}) {
           lx: config.audio?.lx || {},
         });
 
+        if (result?.trial) {
+          // Defensive: a provider must not return a preview fragment even if
+          // it marked the result as ok. Never cache or play it.
+          tried.push({
+            provider: providerName,
+            errorCode: 'TRIAL_SOURCE_SKIPPED',
+            errorMessage: 'provider returned a preview fragment',
+            trial: result.trial,
+            quality: currentQuality,
+          });
+          continue;
+        }
+
         if (result?.ok && result.url) {
           const durationMs = Date.now() - startTime;
 
@@ -108,6 +141,7 @@ export async function resolveTrack(trackId, context = {}) {
             size: result.size,
             md5: result.md5,
             urlExt: result.urlExt || getUrlExt(result.url),
+            trial: null,
             expiresAt: result.expiresAt || Date.now() + 30 * 60 * 1000,
           };
           setCache(trackId, currentQuality, providerName, cacheEntry);
@@ -141,6 +175,7 @@ export async function resolveTrack(trackId, context = {}) {
           provider: providerName,
           errorCode: result.errorCode || 'NO_SOURCE',
           errorMessage: result.errorMessage,
+          trial: result.trial,
           durationMs: providerMs,
           quality: currentQuality,
         });
@@ -160,8 +195,12 @@ export async function resolveTrack(trackId, context = {}) {
   // All providers failed
   const durationMs = Date.now() - startTime;
   const lastTried = tried[tried.length - 1];
-  const errorCode = lastTried?.errorCode || 'NO_SOURCE';
-  const errorMessage = lastTried?.errorMessage || '没有可用播放源';
+  const trial = tried.find(entry => entry.trial)?.trial;
+  const trialError = trial ? createTrialError(trial) : null;
+  const errorCode =
+    trialError?.errorCode || lastTried?.errorCode || 'NO_SOURCE';
+  const errorMessage =
+    trialError?.errorMessage || lastTried?.errorMessage || '没有可用播放源';
 
   logEntry({
     trackId,
@@ -170,6 +209,7 @@ export async function resolveTrack(trackId, context = {}) {
     result: 'fail',
     errorCode,
     durationMs,
+    trial,
     tried: tried.map(t => t.provider),
   });
 
@@ -178,10 +218,12 @@ export async function resolveTrack(trackId, context = {}) {
     code: errorCode,
     message: errorMessage,
     trackId,
+    trial,
     tried: tried.map(t => ({
       provider: t.provider,
       errorCode: t.errorCode,
       quality: t.quality,
+      trial: t.trial,
     })),
     durationMs,
   };
@@ -195,12 +237,6 @@ function getUrlExt(url) {
   } catch {
     return '';
   }
-}
-
-function isUnsafeFallbackOuterUrl(cacheEntry) {
-  return String(cacheEntry.url || '').includes(
-    'music.163.com/song/media/outer/url'
-  );
 }
 
 function getQualityCandidates(quality) {

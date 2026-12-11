@@ -9,6 +9,8 @@ import { mapCachedTrackDetails } from '@/utils/cachedTrackDetails';
 import { createCoverWarmup } from '@/utils/coverWarmup';
 // import pkg from "../../package.json";
 
+import { isLikelyIncompleteAudio } from '@/utils/audioCacheValidation';
+
 const db = new Dexie('yesplaymusic');
 
 db.version(4).stores({
@@ -115,6 +117,13 @@ export function cacheTrackSource(trackInfo, url, bitRate, from = 'netease') {
       responseType: 'arraybuffer',
     })
     .then(async response => {
+      const byteLength = response?.data?.byteLength;
+      if (isLikelyIncompleteAudio(byteLength, trackInfo)) {
+        console.warn(
+          `[track-cache] skip incomplete audio for track ${trackId}: ${byteLength} bytes`
+        );
+        return null;
+      }
       const cacheState = await trackCacheManager.put({
         id: trackId,
         source: response.data,

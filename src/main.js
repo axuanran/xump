@@ -9,7 +9,10 @@ import filters from '@/utils/filters';
 import './registerServiceWorker';
 import { dailyTask } from '@/utils/common';
 import { installDevErrorReporter } from '@/utils/devErrorReporter';
-import { hydrateCookiesToDocument } from '@/utils/auth';
+import {
+  hydrateCookiesToDocument,
+  syncCurrentCookieToResolver,
+} from '@/utils/auth';
 import { isCapacitor } from '@/utils/env';
 import { createPluginContext, installPlugins } from '@/plugins';
 import { scheduleAfterFirstPaint } from '@/utils/afterFirstPaint';
@@ -60,6 +63,25 @@ installPlugins(pluginContext);
 
 app.mount('#app');
 scheduleAfterFirstPaint(dailyTask);
+scheduleAfterFirstPaint(() => {
+  // A session that predates the resolver (or whose resolver storage was
+  // cleared) still looks logged in to the renderer. Push the cookie once the
+  // resolver has had time to start so VIP tracks are not previews.
+  syncCurrentCookieToResolver({ timeoutMs: 15000 }).catch(error => {
+    console.warn('[resolver] startup cookie sync failed', error);
+  });
+});
+
+if (!isCapacitor) {
+  // Long-running sessions can outlive their resolver cookie snapshot even
+  // though the renderer's own session was refreshed. Mirror it periodically.
+  window.setInterval(
+    () => {
+      syncCurrentCookieToResolver({ timeoutMs: 8000 }).catch(() => {});
+    },
+    30 * 60 * 1000
+  );
+}
 
 if (isCapacitor) {
   router
