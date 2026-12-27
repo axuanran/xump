@@ -15,6 +15,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.session.CommandButton;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
@@ -73,10 +74,14 @@ public final class PlaybackService extends MediaSessionService {
         NativeAudioCache audioCache = NativeAudioCache.getInstance(this);
         DefaultMediaSourceFactory mediaSourceFactory =
             new DefaultMediaSourceFactory(this)
-                .setDataSourceFactory(audioCache.getDataSourceFactory());
+                .setDataSourceFactory(audioCache.getDataSourceFactory())
+                // Allow brief network handovers without restarting the track.
+                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(5));
         ExoPlayer player =
             new ExoPlayer.Builder(this)
                 .setMediaSourceFactory(mediaSourceFactory)
+                // Let Media3 manage CPU and Wi-Fi locks with playback state.
+                .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build();
         player.setAudioAttributes(audioAttributes, true);
         player.setHandleAudioBecomingNoisy(true);
