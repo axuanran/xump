@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const requestHandlers = [];
@@ -88,6 +88,99 @@ async function loadRequestInterceptors() {
     readSettings: requestModule.readSettings,
   };
 }
+
+describe('network recovery', () => {
+  const read = { method: 'get', url: '/song/url' };
+  const offline = { code: 'ERR_NETWORK' };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.service.mockReset();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('recovers after a short interruption', async () => {
+    const { default: request } = await import('../request');
+    mocks.service.mockRejectedValueOnce(offline).mockResolvedValueOnce('ok');
+    const pending = request(read);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(pending).resolves.toBe('ok');
+    expect(mocks.service).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the result to the original caller after repeated manual retries', async () => {
+    const { default: request } = await import('../request');
+    const { retryCount, answerRetry } = await import('../networkRetry');
+    mocks.service.mockRejectedValue(offline);
+    const pending = request(read);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retryCount.value).toBe(1);
+    answerRetry(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retryCount.value).toBe(1);
+    mocks.service.mockResolvedValueOnce('ok');
+    answerRetry(true);
+    await expect(pending).resolves.toBe('ok');
+    expect(mocks.service).toHaveBeenCalledTimes(4);
+    expect(mocks.service).toHaveBeenLastCalledWith(read);
+    expect(retryCount.value).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('removes aborted requests from a shared prompt and allows dismissal', async () => {
+    const { default: request } = await import('../request');
+    const { retryCount, answerRetry } = await import('../networkRetry');
+    const controller = new AbortController();
+    mocks.service.mockRejectedValue(offline);
+    const first = request({ ...read, signal: controller.signal });
+    const second = request(read);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retryCount.value).toBe(2);
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    expect(retryCount.value).toBe(1);
+    answerRetry(false);
+    await expect(second).rejects.toBe(offline);
+    expect(retryCount.value).toBe(0);
+    expect(mocks.service).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops after one automatic retry when the prompt expires', async () => {
+    const { default: request } = await import('../request');
+    mocks.service.mockRejectedValue({ code: 'ECONNABORTED' });
+    const check = expect(request(read)).rejects.toMatchObject({
+      code: 'ECONNABORTED',
+    });
+    await vi.runAllTimersAsync();
+    await check;
+    expect(mocks.service).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replay a cancelled track request', async () => {
+    const { default: request } = await import('../request');
+    const controller = new AbortController();
+    mocks.service.mockRejectedValueOnce(offline);
+    const pending = request({ ...read, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    const check = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.runAllTimersAsync();
+    await check;
+    expect(mocks.service).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ ...read, url: '/playlist/delete' }, offline],
+    [{ ...read, method: 'post' }, offline],
+    [{ ...read, timeout: 800 }, offline],
+    [read, { code: 403 }],
+  ])('does not retry %j on %j', async (config, error) => {
+    const { default: request } = await import('../request');
+    mocks.service.mockRejectedValueOnce(error);
+    await expect(request(config)).rejects.toBe(error);
+    expect(mocks.service).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('request service', () => {
   beforeEach(() => {

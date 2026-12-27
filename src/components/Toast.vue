@@ -1,30 +1,68 @@
 <template>
   <transition name="fade">
     <div
-      v-show="toast.show"
+      v-show="retryCount || toast.show"
       class="toast"
       role="status"
       aria-live="polite"
       aria-atomic="true"
     >
-      {{ toast.text }}
+      <div v-if="retryCount" class="network-retry">
+        <span>网络连接失败，请检查网络</span>
+        <button type="button" @click="answerRetry(true)">
+          {{ retryCount > 1 ? `全部重试 (${retryCount})` : '重试' }}
+        </button>
+        <button type="button" aria-label="取消重试" @click="answerRetry(false)"
+          >×</button
+        >
+      </div>
+      <template v-else>{{ toast.text }}</template>
     </div>
   </transition>
 </template>
 
 <script>
 import { mapState } from 'vuex';
+import { answerRetry, retryCount } from '@/utils/networkRetry';
 
 export default {
   name: 'Toast',
+  setup() {
+    return { answerRetry, retryCount };
+  },
   computed: {
     ...mapState(['toast']),
+  },
+  watch: {
+    $route() {
+      answerRetry(false);
+    },
+  },
+  beforeUnmount() {
+    answerRetry(false);
   },
 };
 </script>
 
 <style lang="scss" scoped>
+.network-retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  button {
+    flex: none;
+    min-height: 40px;
+    min-width: 36px;
+    color: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    &:first-of-type {
+      color: var(--color-primary);
+    }
+  }
+}
 .toast {
+  width: max-content;
   position: fixed;
   bottom: calc(64px + env(safe-area-inset-bottom));
   left: 50%;

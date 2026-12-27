@@ -1,4 +1,5 @@
 import router from '@/router';
+import { waitForRetry } from './networkRetry';
 import {
   doLogout,
   getCookieString,
@@ -245,28 +246,68 @@ service.interceptors.response.use(
   }
 );
 
+// Some mutation endpoints also use GET. Only replay known reads.
+const retryableReads = new Set([
+  '/song/url',
+  '/song/detail',
+  '/lyric',
+  '/playlist/detail',
+  '/user/playlist',
+  '/album',
+  '/artists',
+  '/cloudsearch',
+  '/recommend/resource',
+  '/recommend/songs',
+]);
+
 async function request(config) {
+  const route = router.currentRoute?.value;
+  let automatic = true;
+  while (true) {
+    try {
+      return await requestOnce(config);
+    } catch (error) {
+      if (
+        config.method?.toLowerCase() !== 'get' ||
+        !retryableReads.has(config.url) ||
+        config.timeout != null ||
+        config.signal?.aborted ||
+        !['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)
+      ) {
+        throw error;
+      }
+      if (automatic) {
+        automatic = false;
+        await new Promise(resolve => setTimeout(resolve, 500));
+      } else {
+        if (route !== router.currentRoute?.value) throw error;
+        const retry = await waitForRetry(config.signal);
+        if (!retry && !config.signal?.aborted) throw error;
+      }
+      if (config.signal?.aborted)
+        throw new DOMException('Aborted', 'AbortError');
+    }
+  }
+}
+
+async function requestOnce(config) {
   // Android keeps using its native direct implementation by default. When a
   // custom API is configured, route through the same Axios service as Web and
   // Electron so Serverless/self-hosted deployments work on Android as well.
   if (!isCapacitor || getCustomNeteaseApiUrl()) return service(config);
 
-  try {
-    const { requestNeteaseOnAndroid } = await getAndroidApiModule();
-    const data = await requestNeteaseOnAndroid(config);
-    if (
-      data?.code === 301 &&
-      data?.msg === '需要登录' &&
-      config.url !== '/logout' &&
-      !config._retried
-    ) {
-      await runTokenRefresh();
-      return request(refreshRequestCookies({ ...config, _retried: true }));
-    }
-    return data;
-  } catch (error) {
-    return Promise.reject(error);
+  const { requestNeteaseOnAndroid } = await getAndroidApiModule();
+  const data = await requestNeteaseOnAndroid(config);
+  if (
+    data?.code === 301 &&
+    data?.msg === '需要登录' &&
+    config.url !== '/logout' &&
+    !config._retried
+  ) {
+    await runTokenRefresh();
+    return requestOnce(refreshRequestCookies({ ...config, _retried: true }));
   }
+  return data;
 }
 
 export default request;

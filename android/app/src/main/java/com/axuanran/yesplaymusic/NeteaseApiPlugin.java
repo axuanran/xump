@@ -105,6 +105,9 @@ public class NeteaseApiPlugin extends Plugin {
             try {
                 JSObject result = execute(uri, crypto, input, cookie, realIP, timeout);
                 call.resolve(result);
+            } catch (java.net.SocketTimeoutException | java.net.SocketException |
+                     java.net.UnknownHostException | java.io.EOFException error) {
+                call.reject(error.toString(), "ERR_NETWORK", error);
             } catch (Exception error) {
                 call.reject(error.getMessage() == null ? error.toString() : error.getMessage(), error);
             }
