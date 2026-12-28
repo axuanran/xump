@@ -1,7 +1,7 @@
 <template>
   <transition name="fade">
     <div
-      v-show="retryCount || toast.show"
+      v-show="retryCount || toast.show || trackRetry"
       class="toast"
       role="status"
       aria-live="polite"
@@ -16,19 +16,27 @@
           >×</button
         >
       </div>
-      <template v-else>{{ toast.text }}</template>
+      <template v-else-if="toast.show">{{ toast.text }}</template>
+      <div v-else-if="trackRetry" class="network-retry">
+        <span>{{ trackRetry.message }}</span>
+        <button type="button" @click="trackRetry.retry()">刷新歌曲</button>
+        <button type="button" aria-label="关闭提示" @click="trackRetry = null"
+          >×</button
+        >
+      </div>
     </div>
   </transition>
 </template>
 
 <script>
 import { mapState } from 'vuex';
+import { trackRetry } from '@/utils/trackRetry';
 import { answerRetry, retryCount } from '@/utils/networkRetry';
 
 export default {
   name: 'Toast',
   setup() {
-    return { answerRetry, retryCount };
+    return { answerRetry, retryCount, trackRetry };
   },
   computed: {
     ...mapState(['toast']),

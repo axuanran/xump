@@ -173,6 +173,7 @@ function installBrowserGlobals() {
     MediaMetadata: vi.fn(),
   };
   globalThis.document = {
+    createElement: () => ({}),
     title: '',
   };
   Object.defineProperty(globalThis, 'navigator', {
@@ -195,6 +196,7 @@ function installBrowserGlobals() {
 }
 
 let WebPlayerClass;
+let webTrackRetry;
 let AndroidPlayerClass;
 
 function createPlayer() {
@@ -209,6 +211,7 @@ describe('Player audio source flow', () => {
     mocks.isCapacitor = false;
     vi.resetModules();
     WebPlayerClass = (await import('../Player')).default;
+    webTrackRetry = (await import('../trackRetry')).trackRetry;
     mocks.isCapacitor = true;
     vi.resetModules();
     AndroidPlayerClass = (await import('../Player')).default;
@@ -341,6 +344,32 @@ describe('Player audio source flow', () => {
     expect(player.personalFMLoading).toBe(false);
     expect(replace).not.toHaveBeenCalled();
   });
+
+  it.each(['loadTrack', 'resolveSource'])(
+    'refreshes the failed song after %s times out',
+    async method => {
+      const player = createPlayer();
+      vi.spyOn(player._resolver, 'loadTrack').mockResolvedValue({ id: 1002 });
+      vi.spyOn(player._resolver, method).mockRejectedValueOnce(
+        new Error('timeout')
+      );
+      const queue = vi
+        .spyOn(player, '_queueReplaceCurrentTrack')
+        .mockResolvedValue(true);
+      await player._loadTrackTarget({
+        trackId: 1002,
+        autoplay: true,
+        ifUnplayableThen: 'next',
+      });
+      const action = webTrackRetry.value;
+      await action.retry();
+      expect(queue).toHaveBeenCalledWith(1002, true, 'next');
+      expect(webTrackRetry.value).toBeNull();
+      player._trackRequestToken++;
+      action.retry();
+      expect(queue).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('ignores old prefetch responses after switching modes', async () => {
     const player = await createPlayer();
@@ -783,7 +812,8 @@ describe('Player audio source flow', () => {
       expect.any(String),
       expect.any(Number),
       undefined,
-      { bypassCache: true }
+      { bypassCache: true },
+      expect.any(Function)
     );
     expect(seek).toHaveBeenCalledWith(30, false);
     expect(play).toHaveBeenCalled();

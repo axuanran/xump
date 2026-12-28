@@ -5,6 +5,7 @@ import { fmTrash, personalFM } from '@/api/others';
 import { getPlaylistDetail, intelligencePlaylist } from '@/api/playlist';
 import { scrobble } from '@/api/track';
 import store from '@/store';
+import { trackRetry } from './trackRetry';
 import AudioEngine from '@/utils/AudioEngine';
 import AndroidAudioEngine from '@/mobile/AndroidAudioEngine';
 import { isCreateTray, isLinux } from '@/utils/platform';
@@ -895,7 +896,8 @@ export default class {
       UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
       this._trackRequestToken,
       undefined,
-      { bypassCache: true }
+      { bypassCache: true },
+      () => this._recoverStalledPlayback(progress)
     )
       .then(replaced => {
         if (!replaced) return;
@@ -921,14 +923,21 @@ export default class {
       this._playNextTrack(this._isPersonalFM);
     } else {
       const t = this.progress;
-      this._replaceCurrentTrackAudio(this.currentTrack, false, false).then(
-        replaced => {
-          if (replaced) {
-            this.seek(t, false);
-            this.play();
-          }
+      this._replaceCurrentTrackAudio(
+        this.currentTrack,
+        false,
+        false,
+        undefined,
+        this._trackRequestToken,
+        undefined,
+        {},
+        () => this._recoverStalledPlayback(t)
+      ).then(replaced => {
+        if (replaced) {
+          this.seek(t, false);
+          this.play();
         }
-      );
+      });
     }
   }
   _getSiblingTrack(forward) {
@@ -1070,6 +1079,7 @@ export default class {
       clearTimeout(this._trackSwitchTimer);
     }
     this._trackRequestToken += 1;
+    trackRetry.value = null;
     this._prefetchToken += 1;
     this._stallRecoveryToken += 1;
     this._clearStallRecoveryTimer();
@@ -1120,10 +1130,22 @@ export default class {
         this._displayTrackID = this.currentTrackID;
         getRuntimeStore()?.commit('bumpPlayerVersion');
         getRuntimeStore()?.commit('bumpPlayerTrackVersion');
-        store.dispatch('showToast', `歌曲加载超时，请重试`);
+        this._offerTrackRetry('歌曲加载超时', requestToken, () =>
+          this._queueReplaceCurrentTrack(trackId, autoplay, ifUnplayableThen)
+        );
         this._resolveTrackLoad(false);
         return false;
       });
+  }
+  _offerTrackRetry(message, token, retry) {
+    trackRetry.value = {
+      message,
+      retry: () => {
+        if (!this._isTrackRequestCurrent(token)) return;
+        trackRetry.value = null;
+        return retry();
+      },
+    };
   }
   _replaceCurrentTrack(
     id,
@@ -1148,7 +1170,9 @@ export default class {
     ifUnplayableThen = UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK,
     requestToken,
     signal,
-    resolveOptions = {}
+    resolveOptions = {},
+    retry = () =>
+      this._queueReplaceCurrentTrack(track.id, autoplay, ifUnplayableThen)
   ) {
     return this._resolver
       .resolveSource(track, { ...resolveOptions, signal })
@@ -1157,6 +1181,7 @@ export default class {
         if (source) {
           let replaced = false;
           if (track.id === this.currentTrackID) {
+            trackRetry.value = null;
             this._playAudioSource(source, autoplay);
             replaced = true;
           }
@@ -1190,7 +1215,7 @@ export default class {
           '[debug][Player.js] replaceCurrentTrackAudio failed',
           error
         );
-        store.dispatch('showToast', `音源加载超时，请重试`);
+        this._offerTrackRetry('音源加载超时', requestToken, retry);
         return false;
       });
   }
@@ -1383,6 +1408,7 @@ export default class {
     this._syncProgress(true);
 
     this._trackRequestToken += 1;
+    trackRetry.value = null;
     this._prefetchToken += 1;
     this._prefetchingTrackId = null;
     this._abortTrackRequest();
@@ -1588,6 +1614,7 @@ export default class {
     const [trackID, index] = this._getSiblingTrack(true);
     if (trackID === undefined) {
       this._trackRequestToken += 1;
+      trackRetry.value = null;
       this._prefetchToken += 1;
       this._prefetchingTrackId = null;
       this._abortTrackRequest();
